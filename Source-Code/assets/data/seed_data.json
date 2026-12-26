@@ -1,0 +1,50 @@
+﻿{
+  "zones": [
+    {
+      "id": "demo-hospital-area",
+      "name": "Demonstration: Hospital area (example)",
+      "category": "hospital",
+      "latitude": 28.61,
+      "longitude": 77.21,
+      "radiusMeters": 150,
+      "ruleText": "Demonstration example only — no official no-honking restriction is asserted for this location. Follow posted signs and local laws.",
+      "effectiveHours": null,
+      "status": "pending",
+      "source": "Demonstration data (not an official source)",
+      "verifier": null,
+      "verifiedAt": null,
+      "updatedAt": "2026-01-01T00:00:00Z"
+    },
+    {
+      "id": "demo-school-area",
+      "name": "Demonstration: School area (example)",
+      "category": "school",
+      "latitude": 28.62,
+      "longitude": 77.20,
+      "radiusMeters": 100,
+      "ruleText": "Demonstration example only — no official no-honking restriction is asserted for this location. Follow posted signs and local laws.",
+      "effectiveHours": null,
+      "status": "pending",
+      "source": "Demonstration data (not an official source)",
+      "verifier": null,
+      "verifiedAt": null,
+      "updatedAt": "2026-01-01T00:00:00Z"
+    },
+    {
+      "id": "demo-community-area",
+      "name": "Demonstration: Community location (example)",
+      "category": "other",
+      "latitude": 28.60,
+      "longitude": 77.22,
+      "radiusMeters": 120,
+      "ruleText": "Demonstration example only — no official no-honking restriction is asserted for this location. Follow posted signs and local laws.",
+      "effectiveHours": null,
+      "status": "pending",
+      "source": "Demonstration data (not an official source)",
+      "verifier": null,
+      "verifiedAt": null,
+      "updatedAt": "2026-01-01T00:00:00Z"
+    }
+  ],
+  "hotspots": []
+}

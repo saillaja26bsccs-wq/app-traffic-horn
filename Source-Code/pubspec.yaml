@@ -1,0 +1,46 @@
+name: honkless
+description: HonkLess - estimate traffic/horn noise, show noisy hotspots, verified no-honking zones, and transparent quiet-driving rewards.
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: ">=3.3.0 <4.0.0"
+  # WidgetStateProperty, ColorScheme containers and PopScope.onPopInvokedWithResult.
+  flutter: ">=3.24.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  # Minimal ChangeNotifier state management for feature controllers.
+  provider: ^6.1.2
+  # Unified runtime permission status/requests for microphone and location.
+  permission_handler: ^12.0.0
+  # Short-lived normalized PCM microphone buffers (no raw audio stored);
+  # reduced on-device by features/monitoring/domain/services/relative_noise_estimator.dart.
+  audio_streamer: ^4.3.0
+  # GPS position and location-service checks for coarse junction-area context.
+  geolocator: ^13.0.2
+  # OpenStreetMap rendering for hotspots/zones without proprietary map SDK keys.
+  flutter_map: ^7.0.2
+  # Coordinate primitives used by flutter_map and area-cell calculations.
+  latlong2: ^0.9.1
+  # Offline-first local persistence for sessions and reward history.
+  sqflite: ^2.4.1
+  # Resolves the platform-specific directory for the local database file.
+  path: ^1.9.0
+  # Key-value storage for privacy consent and aggregation opt-in flags.
+  shared_preferences: ^2.3.3
+  # Stable unique IDs for sessions, horn events and reward transactions.
+  uuid: ^4.5.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  # Recommended Flutter/Dart lint rules; paired with analysis_options.yaml.
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/data/
+    - assets/images/
