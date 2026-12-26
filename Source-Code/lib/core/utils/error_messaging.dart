@@ -1,14 +1,10 @@
-import 'dart:io';
-
-import 'package:flutter/foundation.dart';
+import 'network_error_web.dart'
+    if (dart.library.io) 'network_error_io.dart';
 
 /// Exact, actionable error wording for local data, network and map-service
 /// failures. Never hides the underlying error or substitutes unrelated data.
 abstract final class ErrorMessaging {
-  static bool _isNetwork(Object error) =>
-      error is SocketException ||
-      error is HttpException ||
-      error is HandshakeException;
+  static bool _isNetwork(Object error) => isNetworkError(error);
 
   /// Describes a failed local read or derived-data build.
   static String dataLoad(String context, Object error) {

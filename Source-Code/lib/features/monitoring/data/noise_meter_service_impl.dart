@@ -1,4 +1,4 @@
-﻿import 'dart:async';
+import 'dart:async';
 
 import 'package:audio_streamer/audio_streamer.dart' as plugin;
 import 'package:permission_handler/permission_handler.dart';
@@ -10,6 +10,8 @@ import '../domain/models/noise_session.dart';
 import '../domain/models/relative_noise_estimate.dart';
 import '../domain/services/monitoring_services.dart';
 import '../domain/services/relative_noise_estimator.dart';
+
+export 'heuristic_horn_detector.dart';
 
 /// Factory for the plugin's short-lived normalized PCM stream.
 /// Injectable so the privacy/lifecycle behavior is unit-testable without a mic.
@@ -139,17 +141,6 @@ class NoiseMeterServiceImpl implements NoiseMeterService {
     await stop();
     await _controller.close();
   }
-}
-
-class HeuristicHornDetector implements HornDetector {
-  @override
-  HornEvent? evaluate(NoiseReading reading) {
-    // TODO(MIC-3): implement debounced spike/window heuristic.
-    return null;
-  }
-
-  @override
-  void reset() {}
 }
 
 NoiseMeterService createNoiseMeterService() => NoiseMeterServiceImpl();
