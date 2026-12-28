@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
@@ -35,9 +36,11 @@ class MonitoringScreen extends StatefulWidget {
   const MonitoringScreen({
     super.key,
     this.permissionService = const PermissionService(),
+    this.onOpenMap,
   });
 
   final PermissionService permissionService;
+  final VoidCallback? onOpenMap;
 
   @override
   State<MonitoringScreen> createState() => _MonitoringScreenState();
@@ -111,7 +114,8 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
     if (!mounted) return;
     setState(() => _requestingMicrophone = false);
     if (result != MicrophoneAccessResult.started) {
-      setState(() => _microphoneNotice = _microphoneMessage(result));
+      setState(() => _microphoneNotice =
+          controller.lastMicrophoneError ?? _microphoneMessage(result));
       await _refreshPermissions();
       return;
     }
@@ -132,7 +136,8 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
       return;
     }
     if (!mounted || result == MicrophoneAccessResult.started) return;
-    setState(() => _microphoneNotice = _microphoneMessage(result));
+    setState(() => _microphoneNotice =
+        controller.lastMicrophoneError ?? _microphoneMessage(result));
     await _refreshPermissions();
   }
 
@@ -171,9 +176,12 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
       _requestingLocation = false;
       _locationNotice = switch (state) {
         PermissionUiState.granted => null,
-        PermissionUiState.blocked => AppStrings.locationBlocked,
-        PermissionUiState.unavailable => AppStrings.locationUnavailable,
-        PermissionUiState.needsRequest => AppStrings.locationDenied,
+        PermissionUiState.blocked =>
+          widget.permissionService.lastWebError ?? AppStrings.locationBlocked,
+        PermissionUiState.unavailable =>
+          widget.permissionService.lastWebError ?? AppStrings.locationUnavailable,
+        PermissionUiState.needsRequest =>
+          widget.permissionService.lastWebError ?? AppStrings.locationDenied,
       };
     });
     await _refreshPermissions();
@@ -236,7 +244,7 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
             message: _microphoneNotice!,
             icon: AppIcons.danger,
           ),
-          if (microphoneBlocked)
+          if (microphoneBlocked && !kIsWeb)
             Align(
               alignment: Alignment.centerRight,
               child: TextButton.icon(
@@ -304,6 +312,12 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
                       style: theme.textTheme.displaySmall,
                     ),
                   ),
+                ),
+                const SizedBox(height: AppSpacing.xxs),
+                _LiveLevelBar(
+                  db: c.currentDb,
+                  active: c.isMicrophoneActive,
+                  band: band,
                 ),
                 const SizedBox(height: AppSpacing.xxs),
                 Text(
@@ -654,7 +668,7 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
             message: _locationNotice!,
             icon: AppIcons.locationOff,
           ),
-          if (locationBlocked)
+          if (locationBlocked && !kIsWeb)
             Align(
               alignment: Alignment.centerRight,
               child: TextButton.icon(
@@ -663,6 +677,18 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
                 label: const Text('Open device settings'),
               ),
             ),
+        ],
+        if (widget.onOpenMap != null) ...[
+          const SizedBox(height: AppSpacing.cardGap),
+          SizedBox(
+            height: AppSpacing.minTouchTarget,
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: widget.onOpenMap,
+              icon: const Icon(AppIcons.map),
+              label: const Text('Open noise map'),
+            ),
+          ),
         ],
       ],
     );
@@ -677,6 +703,72 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
   }
 
   static String _two(int value) => value.toString().padLeft(2, '0');
+}
+
+/// Real-time visual level bar driven exclusively by live microphone estimates
+/// (mapped from relative range 30–110 dB rel. to 0–100%).
+class _LiveLevelBar extends StatelessWidget {
+  const _LiveLevelBar({
+    required this.db,
+    required this.active,
+    required this.band,
+  });
+
+  final double db;
+  final bool active;
+  final NoiseBand band;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final fraction = active && db > 0
+        ? ((db - 30.0) / 80.0).clamp(0.03, 1.0)
+        : 0.0;
+    final color = switch (band) {
+      NoiseBand.quiet => Colors.green.shade600,
+      NoiseBand.moderate => Colors.amber.shade700,
+      NoiseBand.loud => Colors.deepOrange.shade600,
+      NoiseBand.veryLoud => theme.colorScheme.error,
+    };
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: AppSpacing.xs),
+      child: Column(
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: Container(
+              height: 12,
+              width: double.infinity,
+              color: theme.colorScheme.surfaceContainerHighest,
+              alignment: Alignment.centerLeft,
+              child: FractionallySizedBox(
+                widthFactor: fraction,
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 180),
+                  color: active ? color : theme.colorScheme.outlineVariant,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 4),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text('30', style: theme.textTheme.labelSmall),
+              Text(
+                active ? 'Live microphone level' : 'Tap Start to read live mic',
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+              Text('110 dB rel.', style: theme.textTheme.labelSmall),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 /// Start / Pause / Resume / Stop control cluster.

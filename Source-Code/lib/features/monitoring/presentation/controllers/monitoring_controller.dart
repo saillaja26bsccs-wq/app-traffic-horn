@@ -142,6 +142,13 @@ class MonitoringController extends ChangeNotifier {
   /// pause, stop, navigation, backgrounding and after an interruption.
   bool get isMicrophoneActive => _meterRunning;
 
+  /// Exact error detail reported by the microphone adapter when starting or
+  /// capturing fails (e.g. HTTPS required, permission denied, mic in use).
+  String? get lastMicrophoneError {
+    final Object meter = _meter;
+    return meter is NoiseMeterErrorReporter ? meter.lastErrorMessage : null;
+  }
+
   /// True only while the explicit post-stop coarse-area lookup is running.
   bool get isLocationTaggingInFlight => _locationTaggingInFlight;
 

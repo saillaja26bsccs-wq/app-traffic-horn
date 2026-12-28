@@ -1,4 +1,4 @@
-﻿import 'dart:async';
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -165,11 +165,15 @@ class _AppShellState extends State<AppShell> {
       AppDestination.measure => MonitoringScreen(
           permissionService:
               widget.permissionService ?? const PermissionService(),
+          onOpenMap: () => _open(AppDestination.map),
         ),
       AppDestination.map => NoiseMapScreen(
           key: ValueKey<int>(_dataRevision),
           demoRepository: deps.demoHotspotRepository,
           summaryCache: deps.mapSummaryCache,
+          permissionService:
+              widget.permissionService ?? const PermissionService(),
+          locationRepository: deps.locationRepository,
           onOpenSettings: () => _open(AppDestination.settings),
           onOpenInsights: () => _open(AppDestination.insights),
         ),
@@ -183,6 +187,9 @@ class _AppShellState extends State<AppShell> {
           key: ValueKey<int>(_dataRevision),
           bookmarkRepository: deps.savedZoneRepository,
           guideCache: deps.zoneGuideCache,
+          permissionService:
+              widget.permissionService ?? const PermissionService(),
+          locationRepository: deps.locationRepository,
           onOpenSavedPlaces: () => _open(AppDestination.history),
         ),
       AppDestination.rewards => RewardsScreen(

@@ -1,15 +1,17 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_map/flutter_map.dart';
-import 'package:latlong2/latlong.dart';
 import 'package:provider/provider.dart';
 
 import '../../../../core/constants/app_icons.dart';
 import '../../../../core/constants/app_spacing.dart';
 import '../../../../core/constants/app_strings.dart';
-import '../../../../core/map/honkless_tile_layer.dart';
+import '../../../../core/map/honkless_interactive_map.dart';
+import '../../../../core/map/honkless_map_models.dart';
+import '../../../../core/permissions/permission_service.dart';
 import '../../../../core/services/app_dependencies.dart';
 import '../../../../core/theme/honkless_colors.dart';
 import '../../../../core/utils/error_messaging.dart';
+import '../../../../core/utils/utc_time_format.dart';
 import '../../../../shared/widgets/cached_data_notice.dart';
 import '../../../../shared/widgets/empty_state.dart';
 import '../../../../shared/widgets/loading_state.dart';
@@ -17,6 +19,7 @@ import '../../../../shared/widgets/noise_band_badge.dart';
 import '../../../../shared/widgets/section_header.dart';
 import '../../../../shared/widgets/status_chip.dart';
 import '../../../../shared/widgets/warning_banner.dart';
+import '../../../location/domain/repositories/location_repository.dart';
 import '../../../monitoring/domain/models/noise_reading.dart';
 import '../../data/map_summary_cache.dart';
 import '../../domain/models/hotspot_confidence.dart';
@@ -37,6 +40,8 @@ class NoiseMapScreen extends StatefulWidget {
     this.repository,
     this.demoRepository,
     this.summaryCache,
+    this.permissionService,
+    this.locationRepository,
     this.onOpenSettings,
     this.onOpenInsights,
     this.showMapTiles = true,
@@ -46,6 +51,8 @@ class NoiseMapScreen extends StatefulWidget {
   final HotspotRepository? repository;
   final HotspotRepository? demoRepository;
   final MapSummaryCache? summaryCache;
+  final PermissionService? permissionService;
+  final LocationRepository? locationRepository;
   final VoidCallback? onOpenSettings;
   final VoidCallback? onOpenInsights;
 
@@ -71,6 +78,32 @@ class _NoiseMapScreenState extends State<NoiseMapScreen> {
   String? _liveLoadError;
   String? _tileError;
   int _tileRetryVersion = 0;
+  String? _mapsEngineMessage;
+  MapUserLocation? _userLocation;
+  bool _locating = false;
+  bool _locationBlocked = false;
+  String? _locationError;
+  int _panVersion = 0;
+
+  PermissionService get _permissionService {
+    final injected = widget.permissionService;
+    if (injected != null) return injected;
+    try {
+      return context.read<AppDependencies>().permissionService;
+    } catch (_) {
+      return const PermissionService();
+    }
+  }
+
+  LocationRepository? get _locationRepository {
+    final injected = widget.locationRepository;
+    if (injected != null) return injected;
+    try {
+      return context.read<AppDependencies>().locationRepository;
+    } catch (_) {
+      return null;
+    }
+  }
 
   HotspotRepository get _repository =>
       widget.repository ?? context.read<AppDependencies>().hotspotRepository;
@@ -182,6 +215,75 @@ class _NoiseMapScreenState extends State<NoiseMapScreen> {
   void _toggleDemo() {
     setState(() => _showDemo = !_showDemo);
     _load();
+  }
+
+  Future<void> _locateUser() async {
+    if (_locating) return;
+    final repo = _locationRepository;
+    if (repo == null) {
+      setState(() {
+        _locationError = AppStrings.locationUnavailable;
+      });
+      return;
+    }
+    setState(() {
+      _locating = true;
+      _locationError = null;
+      _locationBlocked = false;
+    });
+    try {
+      final status = await _permissionService.requestLocation();
+      if (!mounted) return;
+      if (status.uiState != PermissionUiState.granted) {
+        setState(() {
+          _locating = false;
+          _locationBlocked = status.uiState == PermissionUiState.blocked;
+          _locationError = _permissionService.lastWebError ??
+              switch (status.uiState) {
+                PermissionUiState.blocked => AppStrings.locationBlocked,
+                PermissionUiState.unavailable => AppStrings.locationUnavailable,
+                PermissionUiState.needsRequest => AppStrings.locationDenied,
+                PermissionUiState.granted => null,
+              };
+        });
+        return;
+      }
+      final enabled = await repo.isServiceEnabled();
+      if (!mounted) return;
+      if (!enabled) {
+        setState(() {
+          _locating = false;
+          _locationError = AppStrings.locationServicesOff;
+        });
+        return;
+      }
+      final point = await repo.getCurrentLocation();
+      if (!mounted) return;
+      if (point == null) {
+        setState(() {
+          _locating = false;
+          _locationError = AppStrings.locationNoFix;
+        });
+        return;
+      }
+      setState(() {
+        _locating = false;
+        _locationError = null;
+        _userLocation = MapUserLocation(
+          latitude: point.latitude,
+          longitude: point.longitude,
+          accuracyMeters: point.accuracyMeters,
+          timestamp: point.timestamp,
+        );
+        _panVersion++;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _locating = false;
+        _locationError = '${AppStrings.locationUnavailable} ($error)';
+      });
+    }
   }
 
   @override
@@ -329,6 +431,61 @@ class _NoiseMapScreenState extends State<NoiseMapScreen> {
                 : null,
           ),
         ],
+        if (_mapsEngineMessage != null && _view == _MapView.map) ...[
+          const SizedBox(height: AppSpacing.cardGap),
+          WarningBanner.info(
+            title: 'Google Maps configuration',
+            message: _mapsEngineMessage!,
+            icon: AppIcons.info,
+          ),
+        ],
+        if (_view == _MapView.map) ...[
+          const SizedBox(height: AppSpacing.cardGap),
+          Wrap(
+            spacing: AppSpacing.sm,
+            runSpacing: AppSpacing.xs,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              FilledButton.tonalIcon(
+                onPressed: _locating ? null : _locateUser,
+                icon: const Icon(AppIcons.location),
+                label: Text(
+                  _locating
+                      ? 'Getting location…'
+                      : _userLocation == null
+                          ? 'Show my location'
+                          : 'Update location',
+                ),
+              ),
+              if (_userLocation != null)
+                StatusChip(
+                  label: 'My location: '
+                      '${_userLocation!.latitude.toStringAsFixed(4)}, '
+                      '${_userLocation!.longitude.toStringAsFixed(4)}'
+                      '${_userLocation!.accuracyMeters != null ? ' (±${_userLocation!.accuracyMeters!.round()} m)' : ''}',
+                  kind: StatusKind.verified,
+                ),
+            ],
+          ),
+          if (_locationError != null) ...[
+            const SizedBox(height: AppSpacing.xs),
+            WarningBanner.warning(
+              title: 'Location permission or GPS',
+              message: _locationError!,
+              icon: AppIcons.locationOff,
+            ),
+            if (_locationBlocked && !kIsWeb)
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton.icon(
+                  onPressed: _permissionService.openSettings,
+                  icon: const Icon(AppIcons.settings),
+                  label: const Text('Open device settings'),
+                ),
+              ),
+          ],
+          const SizedBox(height: AppSpacing.cardGap),
+        ],
         if (_loading)
           _stateCard(
             const LoadingState(message: 'Loading aggregated hotspots…'),
@@ -345,7 +502,25 @@ class _NoiseMapScreenState extends State<NoiseMapScreen> {
             ),
             height: 280,
           )
-        else if (_hotspots.isEmpty)
+        else if (_hotspots.isEmpty) ...[
+          if (_view == _MapView.map) ...[
+            _MapPreviewCard(
+              hotspots: const [],
+              selectedId: null,
+              userLocation: _userLocation,
+              panVersion: _panVersion,
+              showTiles: widget.showMapTiles,
+              tileUrlTemplate: widget.tileUrlTemplate,
+              onTileError: _onTileError,
+              onEngineMessage: (msg) {
+                if (!mounted || msg == _mapsEngineMessage) return;
+                setState(() => _mapsEngineMessage = msg);
+              },
+              tileRetryVersion: _tileRetryVersion,
+              onSelected: (_) {},
+            ),
+            const SizedBox(height: AppSpacing.cardGap),
+          ],
           _stateCard(
             EmptyState(
               icon: AppIcons.map,
@@ -360,16 +535,22 @@ class _NoiseMapScreenState extends State<NoiseMapScreen> {
                   ? _toggleDemo
                   : widget.onOpenSettings,
             ),
-            height: 320,
-          )
-        else ...[
+            height: 260,
+          ),
+        ] else ...[
           if (_view == _MapView.map) ...[
             _MapPreviewCard(
               hotspots: _hotspots,
               selectedId: _selectedId,
+              userLocation: _userLocation,
+              panVersion: _panVersion,
               showTiles: widget.showMapTiles,
               tileUrlTemplate: widget.tileUrlTemplate,
               onTileError: _onTileError,
+              onEngineMessage: (msg) {
+                if (!mounted || msg == _mapsEngineMessage) return;
+                setState(() => _mapsEngineMessage = msg);
+              },
               tileRetryVersion: _tileRetryVersion,
               onSelected: (id) => setState(() => _selectedId = id),
             ),
@@ -412,64 +593,97 @@ class _NoiseMapScreenState extends State<NoiseMapScreen> {
       );
 }
 
-class _MapPreviewCard extends StatefulWidget {
+class _MapPreviewCard extends StatelessWidget {
   const _MapPreviewCard({
     required this.hotspots,
     required this.selectedId,
     required this.showTiles,
     required this.tileUrlTemplate,
     required this.onSelected,
+    this.userLocation,
+    this.panVersion = 0,
     this.onTileError,
+    this.onEngineMessage,
     this.tileRetryVersion = 0,
   });
 
   final List<NoiseHotspot> hotspots;
   final String? selectedId;
+  final MapUserLocation? userLocation;
+  final int panVersion;
   final bool showTiles;
   final String tileUrlTemplate;
   final ValueChanged<String> onSelected;
   final ValueChanged<Object>? onTileError;
+  final ValueChanged<String?>? onEngineMessage;
   final int tileRetryVersion;
 
   @override
-  State<_MapPreviewCard> createState() => _MapPreviewCardState();
-}
-
-/// Keeps the [TileLayer] widget instance stable across marker-selection
-/// rebuilds so `flutter_map` does not re-create its tile cache or re-request
-/// visible tiles when only the selected circle/marker changes. Switching to the
-/// list view or leaving the screen unmounts this state and releases the tiles.
-class _MapPreviewCardState extends State<_MapPreviewCard> {
-  late ValueChanged<Object>? _tileErrorCallback = widget.onTileError;
-  late TileLayer _tileLayer = _buildTileLayer();
-
-  TileLayer _buildTileLayer() => HonkLessTileLayer.build(
-        urlTemplate: widget.tileUrlTemplate,
-        retryVersion: widget.tileRetryVersion,
-        onError: (error) => _tileErrorCallback?.call(error),
-      );
-
-  @override
-  void didUpdateWidget(_MapPreviewCard oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    _tileErrorCallback = widget.onTileError;
-    if (oldWidget.showTiles != widget.showTiles ||
-        oldWidget.tileUrlTemplate != widget.tileUrlTemplate ||
-        oldWidget.tileRetryVersion != widget.tileRetryVersion) {
-      _tileLayer = _buildTileLayer();
-    }
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     final semantic = context.honklessColors;
-    final center = LatLng(
-      widget.hotspots.map((h) => h.latitude).reduce((a, b) => a + b) /
-          widget.hotspots.length,
-      widget.hotspots.map((h) => h.longitude).reduce((a, b) => a + b) /
-          widget.hotspots.length,
-    );
+    final theme = Theme.of(context);
+    final double centerLat;
+    final double centerLng;
+    final double zoom;
+    if (userLocation != null && hotspots.isEmpty) {
+      centerLat = userLocation!.latitude;
+      centerLng = userLocation!.longitude;
+      zoom = 14;
+    } else if (hotspots.isNotEmpty) {
+      centerLat = hotspots.map((h) => h.latitude).reduce((a, b) => a + b) /
+          hotspots.length;
+      centerLng = hotspots.map((h) => h.longitude).reduce((a, b) => a + b) /
+          hotspots.length;
+      zoom = 12;
+    } else {
+      centerLat = 28.6139;
+      centerLng = 77.2090;
+      zoom = 11;
+    }
+
+    final circles = <MapCircleItem>[
+      for (final hotspot in hotspots)
+        MapCircleItem(
+          id: hotspot.id,
+          latitude: hotspot.latitude,
+          longitude: hotspot.longitude,
+          radiusMeters: 1100,
+          fillColor: _bandColor(semantic, hotspot.averageDb),
+          strokeColor: _bandColor(semantic, hotspot.averageDb),
+          strokeWidth: hotspot.id == selectedId ? 4 : 2,
+        ),
+    ];
+
+    final markers = <MapMarkerItem>[
+      for (final hotspot in hotspots)
+        MapMarkerItem(
+          id: hotspot.id,
+          latitude: hotspot.latitude,
+          longitude: hotspot.longitude,
+          title: 'Area ${hotspot.areaCellId} (${hotspot.origin.label})',
+          snippet: '${hotspot.averageDb.toStringAsFixed(1)} dB rel. · '
+              '${hotspot.sampleCount} samples · '
+              '${hotspot.sessionCount} sessions · '
+              '${hotspot.window.label} · '
+              '${hotspot.confidence.label}. '
+              'Updated ${UtcTimeFormat.format(hotspot.updatedAt)} UTC.',
+          color: _bandColor(semantic, hotspot.averageDb),
+          foregroundColor: _onBandColor(semantic, hotspot.averageDb),
+          label: '${hotspot.sessionCount}',
+          selected: hotspot.id == selectedId,
+          semanticsLabel: 'Area ${hotspot.areaCellId}: '
+              '${hotspot.averageDb.toStringAsFixed(1)} dB rel., '
+              '${hotspot.sampleCount} samples, '
+              '${hotspot.sessionCount} sessions, '
+              '${hotspot.window.label} bucket, '
+              '${hotspot.confidence.label}, '
+              '${hotspot.origin.label}. '
+              '${hotspot.confidence.description}',
+        ),
+    ];
+
+    final boundsKey =
+        '${hotspots.map((h) => h.id).join(',')}|pan:$panVersion|u:${userLocation?.latitude ?? ''},${userLocation?.longitude ?? ''}';
 
     return Card(
       margin: EdgeInsets.zero,
@@ -478,94 +692,34 @@ class _MapPreviewCardState extends State<_MapPreviewCard> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           SizedBox(
-            height: 320,
+            height: 340,
             child: RepaintBoundary(
-              child: FlutterMap(
-                options: MapOptions(
-                  initialCenter: center,
-                  initialZoom: 12,
-                  minZoom: 9,
-                  maxZoom: 17,
-                ),
-                children: [
-                  if (widget.showTiles) _tileLayer,
-                  CircleLayer(
-                    circles: [
-                      for (final hotspot in widget.hotspots)
-                        CircleMarker(
-                          point: LatLng(hotspot.latitude, hotspot.longitude),
-                          // ~2.2 km diameter broad area cell.
-                          radius: 1100,
-                          color: _bandColor(semantic, hotspot.averageDb)
-                              .withOpacity(0.28),
-                          borderColor:
-                              _bandColor(semantic, hotspot.averageDb),
-                          borderStrokeWidth:
-                              hotspot.id == widget.selectedId ? 4 : 2,
-                        ),
-                    ],
-                  ),
-                  MarkerLayer(
-                    markers: [
-                      for (final hotspot in widget.hotspots)
-                        Marker(
-                          point: LatLng(hotspot.latitude, hotspot.longitude),
-                          width: AppSpacing.minTouchTarget,
-                          height: AppSpacing.minTouchTarget,
-                          child: Semantics(
-                            button: true,
-                            label: 'Area ${hotspot.areaCellId}: '
-                                '${hotspot.averageDb.toStringAsFixed(1)} dB rel., '
-                                '${hotspot.sampleCount} samples, '
-                                '${hotspot.sessionCount} sessions, '
-                                '${hotspot.window.label} bucket, '
-                                '${hotspot.confidence.label}, '
-                                '${hotspot.origin.label}. '
-                                '${hotspot.confidence.description}',
-                            child: GestureDetector(
-                              onTap: () => widget.onSelected(hotspot.id),
-                              child: Center(
-                                child: Container(
-                                  decoration: BoxDecoration(
-                                    color: _bandColor(
-                                      semantic,
-                                      hotspot.averageDb,
-                                    ),
-                                    shape: BoxShape.circle,
-                                    border: Border.all(
-                                      color: theme.colorScheme.surface,
-                                      width: 2,
-                                    ),
-                                  ),
-                                  alignment: Alignment.center,
-                                  child: Text(
-                                    '${hotspot.sessionCount}',
-                                    style:
-                                        theme.textTheme.labelMedium?.copyWith(
-                                      color: _onBandColor(
-                                        semantic,
-                                        hotspot.averageDb,
-                                      ),
-                                      fontWeight: FontWeight.bold,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                ],
+              child: HonkLessInteractiveMap(
+                centerLat: centerLat,
+                centerLng: centerLng,
+                zoom: zoom,
+                minZoom: 3,
+                maxZoom: 18,
+                markers: markers,
+                circles: circles,
+                userLocation: userLocation,
+                showTiles: showTiles,
+                tileUrlTemplate: tileUrlTemplate,
+                tileRetryVersion: tileRetryVersion,
+                forcePanToUser: userLocation != null && panVersion > 0,
+                boundsKey: boundsKey,
+                onMarkerSelected: onSelected,
+                onTileError: onTileError,
+                onEngineMessage: onEngineMessage,
               ),
             ),
           ),
           Padding(
             padding: const EdgeInsets.all(AppSpacing.sm),
             child: Text(
-              'Circle ≈ 2.2 km broad area · Marker number = distinct sessions · '
-              'Tap a marker to see sample count, time period and coverage. '
-              'Areas are aggregated indications, not verified noisy junctions.',
+              'Blue dot = your current location · Circle ≈ 2.2 km broad area · '
+              'Marker number = distinct sessions · Tap a marker to see sample '
+              'count, time period and coverage.',
               style: theme.textTheme.bodySmall?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
               ),

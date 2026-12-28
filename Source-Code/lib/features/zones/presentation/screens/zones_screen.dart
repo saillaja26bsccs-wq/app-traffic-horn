@@ -1,12 +1,13 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_map/flutter_map.dart';
-import 'package:latlong2/latlong.dart';
 import 'package:provider/provider.dart';
 
 import '../../../../core/constants/app_icons.dart';
 import '../../../../core/constants/app_spacing.dart';
 import '../../../../core/constants/app_strings.dart';
-import '../../../../core/map/honkless_tile_layer.dart';
+import '../../../../core/map/honkless_interactive_map.dart';
+import '../../../../core/map/honkless_map_models.dart';
+import '../../../../core/permissions/permission_service.dart';
 import '../../../../core/services/app_dependencies.dart';
 import '../../../../core/utils/error_messaging.dart';
 import '../../../../core/utils/utc_time_format.dart';
@@ -17,6 +18,7 @@ import '../../../../shared/widgets/loading_state.dart';
 import '../../../../shared/widgets/section_header.dart';
 import '../../../../shared/widgets/status_chip.dart';
 import '../../../../shared/widgets/warning_banner.dart';
+import '../../../location/domain/repositories/location_repository.dart';
 import '../../data/zone_guide_cache.dart';
 import '../../domain/models/no_honking_zone.dart';
 import '../../domain/models/saved_zone_bookmark.dart';
@@ -37,6 +39,8 @@ class ZonesScreen extends StatefulWidget {
     this.repository,
     this.bookmarkRepository,
     this.guideCache,
+    this.permissionService,
+    this.locationRepository,
     this.onOpenSavedPlaces,
     this.showMapTiles = true,
     this.tileUrlTemplate = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
@@ -45,6 +49,8 @@ class ZonesScreen extends StatefulWidget {
   final ZoneRepository? repository;
   final SavedZoneRepository? bookmarkRepository;
   final ZoneGuideCache? guideCache;
+  final PermissionService? permissionService;
+  final LocationRepository? locationRepository;
   final VoidCallback? onOpenSavedPlaces;
   final bool showMapTiles;
   final String tileUrlTemplate;
@@ -67,6 +73,99 @@ class _ZonesScreenState extends State<ZonesScreen> {
   String? _liveLoadError;
   String? _tileError;
   int _tileRetryVersion = 0;
+  String? _mapsEngineMessage;
+  MapUserLocation? _userLocation;
+  bool _locating = false;
+  bool _locationBlocked = false;
+  String? _locationError;
+  int _panVersion = 0;
+
+  PermissionService get _permissionService {
+    final injected = widget.permissionService;
+    if (injected != null) return injected;
+    try {
+      return context.read<AppDependencies>().permissionService;
+    } catch (_) {
+      return const PermissionService();
+    }
+  }
+
+  LocationRepository? get _locationRepository {
+    final injected = widget.locationRepository;
+    if (injected != null) return injected;
+    try {
+      return context.read<AppDependencies>().locationRepository;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _locateUser() async {
+    if (_locating) return;
+    final repo = _locationRepository;
+    if (repo == null) {
+      setState(() => _locationError = AppStrings.locationUnavailable);
+      return;
+    }
+    setState(() {
+      _locating = true;
+      _locationError = null;
+      _locationBlocked = false;
+    });
+    try {
+      final status = await _permissionService.requestLocation();
+      if (!mounted) return;
+      if (status.uiState != PermissionUiState.granted) {
+        setState(() {
+          _locating = false;
+          _locationBlocked = status.uiState == PermissionUiState.blocked;
+          _locationError = _permissionService.lastWebError ??
+              switch (status.uiState) {
+                PermissionUiState.blocked => AppStrings.locationBlocked,
+                PermissionUiState.unavailable => AppStrings.locationUnavailable,
+                PermissionUiState.needsRequest => AppStrings.locationDenied,
+                PermissionUiState.granted => null,
+              };
+        });
+        return;
+      }
+      final enabled = await repo.isServiceEnabled();
+      if (!mounted) return;
+      if (!enabled) {
+        setState(() {
+          _locating = false;
+          _locationError = AppStrings.locationServicesOff;
+        });
+        return;
+      }
+      final point = await repo.getCurrentLocation();
+      if (!mounted) return;
+      if (point == null) {
+        setState(() {
+          _locating = false;
+          _locationError = AppStrings.locationNoFix;
+        });
+        return;
+      }
+      setState(() {
+        _locating = false;
+        _locationError = null;
+        _userLocation = MapUserLocation(
+          latitude: point.latitude,
+          longitude: point.longitude,
+          accuracyMeters: point.accuracyMeters,
+          timestamp: point.timestamp,
+        );
+        _panVersion++;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _locating = false;
+        _locationError = '${AppStrings.locationUnavailable} ($error)';
+      });
+    }
+  }
 
   ZoneRepository get _repository =>
       widget.repository ?? context.read<AppDependencies>().zoneRepository;
@@ -333,6 +432,60 @@ class _ZonesScreenState extends State<ZonesScreen> {
                 : null,
           ),
         ],
+        if (_mapsEngineMessage != null && _view == _ZoneView.map) ...[
+          const SizedBox(height: AppSpacing.cardGap),
+          WarningBanner.info(
+            title: 'Google Maps configuration',
+            message: _mapsEngineMessage!,
+            icon: AppIcons.info,
+          ),
+        ],
+        if (_view == _ZoneView.map) ...[
+          const SizedBox(height: AppSpacing.cardGap),
+          Wrap(
+            spacing: AppSpacing.sm,
+            runSpacing: AppSpacing.xs,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              FilledButton.tonalIcon(
+                onPressed: _locating ? null : _locateUser,
+                icon: const Icon(AppIcons.location),
+                label: Text(
+                  _locating
+                      ? 'Getting location…'
+                      : _userLocation == null
+                          ? 'Show my location'
+                          : 'Update location',
+                ),
+              ),
+              if (_userLocation != null)
+                StatusChip(
+                  label: 'My location: '
+                      '${_userLocation!.latitude.toStringAsFixed(4)}, '
+                      '${_userLocation!.longitude.toStringAsFixed(4)}',
+                  kind: StatusKind.verified,
+                ),
+            ],
+          ),
+          if (_locationError != null) ...[
+            const SizedBox(height: AppSpacing.xs),
+            WarningBanner.warning(
+              title: 'Location permission or GPS',
+              message: _locationError!,
+              icon: AppIcons.locationOff,
+            ),
+            if (_locationBlocked && !kIsWeb)
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton.icon(
+                  onPressed: _permissionService.openSettings,
+                  icon: const Icon(AppIcons.settings),
+                  label: const Text('Open device settings'),
+                ),
+              ),
+          ],
+          const SizedBox(height: AppSpacing.cardGap),
+        ],
         if (_loading)
           _stateCard(
             const LoadingState(message: 'Loading no-honking zones…'),
@@ -370,9 +523,15 @@ class _ZonesScreenState extends State<ZonesScreen> {
             _ZoneMapCard(
               zones: filtered,
               selectedId: _selectedId,
+              userLocation: _userLocation,
+              panVersion: _panVersion,
               showTiles: widget.showMapTiles,
               tileUrlTemplate: widget.tileUrlTemplate,
               onTileError: _onTileError,
+              onEngineMessage: (msg) {
+                if (!mounted || msg == _mapsEngineMessage) return;
+                setState(() => _mapsEngineMessage = msg);
+              },
               tileRetryVersion: _tileRetryVersion,
               onSelected: (id) => setState(() => _selectedId = id),
             ),
@@ -413,63 +572,76 @@ class _ZonesScreenState extends State<ZonesScreen> {
       );
 }
 
-class _ZoneMapCard extends StatefulWidget {
+class _ZoneMapCard extends StatelessWidget {
   const _ZoneMapCard({
     required this.zones,
     required this.selectedId,
     required this.showTiles,
     required this.tileUrlTemplate,
     required this.onSelected,
+    this.userLocation,
+    this.panVersion = 0,
     this.onTileError,
+    this.onEngineMessage,
     this.tileRetryVersion = 0,
   });
 
   final List<NoHonkingZone> zones;
   final String? selectedId;
+  final MapUserLocation? userLocation;
+  final int panVersion;
   final bool showTiles;
   final String tileUrlTemplate;
   final ValueChanged<String> onSelected;
   final ValueChanged<Object>? onTileError;
+  final ValueChanged<String?>? onEngineMessage;
   final int tileRetryVersion;
-
-  @override
-  State<_ZoneMapCard> createState() => _ZoneMapCardState();
-}
-
-/// Keeps the [TileLayer] instance stable across marker/selection rebuilds so
-/// switching a selected zone does not re-request visible basemap tiles.
-/// Unmounting when switching to List releases the tile cache and map layers.
-class _ZoneMapCardState extends State<_ZoneMapCard> {
-  late ValueChanged<Object>? _tileErrorCallback = widget.onTileError;
-  late TileLayer _tileLayer = _buildTileLayer();
-
-  TileLayer _buildTileLayer() => HonkLessTileLayer.build(
-        urlTemplate: widget.tileUrlTemplate,
-        retryVersion: widget.tileRetryVersion,
-        onError: (error) => _tileErrorCallback?.call(error),
-      );
-
-  @override
-  void didUpdateWidget(_ZoneMapCard oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    _tileErrorCallback = widget.onTileError;
-    if (oldWidget.showTiles != widget.showTiles ||
-        oldWidget.tileUrlTemplate != widget.tileUrlTemplate ||
-        oldWidget.tileRetryVersion != widget.tileRetryVersion) {
-      _tileLayer = _buildTileLayer();
-    }
-  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final semantic = context.honklessColors;
-    final center = LatLng(
-      widget.zones.map((z) => z.latitude).reduce((a, b) => a + b) /
-          widget.zones.length,
-      widget.zones.map((z) => z.longitude).reduce((a, b) => a + b) /
-          widget.zones.length,
-    );
+    final centerLat = zones.map((z) => z.latitude).reduce((a, b) => a + b) /
+        zones.length;
+    final centerLng = zones.map((z) => z.longitude).reduce((a, b) => a + b) /
+        zones.length;
+
+    final circles = <MapCircleItem>[
+      for (final zone in zones)
+        MapCircleItem(
+          id: zone.id,
+          latitude: zone.latitude,
+          longitude: zone.longitude,
+          radiusMeters: zone.radiusMeters,
+          fillColor: _statusColor(semantic, zone.status),
+          strokeColor: _statusColor(semantic, zone.status),
+          strokeWidth: zone.id == selectedId ? 4 : 2,
+        ),
+    ];
+
+    final markers = <MapMarkerItem>[
+      for (final zone in zones)
+        MapMarkerItem(
+          id: zone.id,
+          latitude: zone.latitude,
+          longitude: zone.longitude,
+          title: zone.name,
+          snippet: '${zone.category.label} · ${zone.status.name} · '
+              '${zone.source} · Updated ${UtcTimeFormat.format(zone.updatedAt)} UTC.',
+          color: _statusColor(semantic, zone.status),
+          foregroundColor: _statusForeground(semantic, zone.status),
+          icon: _categoryIcon(zone.category),
+          selected: zone.id == selectedId,
+          semanticsLabel: '${zone.name}, ${zone.category.label}, '
+              '${zone.status.name}, ${zone.source}, '
+              'last updated ${UtcTimeFormat.format(zone.updatedAt)} UTC. '
+              '${zone.isDemonstration ? 'Demonstration only, not an official restriction. ' : ''}'
+              '${AppStrings.zoneDisclaimer}',
+        ),
+    ];
+
+    final boundsKey =
+        '${zones.map((z) => z.id).join(',')}|pan:$panVersion|u:${userLocation?.latitude ?? ''},${userLocation?.longitude ?? ''}';
 
     return Card(
       margin: EdgeInsets.zero,
@@ -478,83 +650,33 @@ class _ZoneMapCardState extends State<_ZoneMapCard> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           SizedBox(
-            height: 320,
+            height: 340,
             child: RepaintBoundary(
-              child: FlutterMap(
-                options: MapOptions(
-                  initialCenter: center,
-                  initialZoom: 14,
-                  minZoom: 9,
-                  maxZoom: 18,
-                ),
-                children: [
-                  if (widget.showTiles) _tileLayer,
-                  CircleLayer(
-                    circles: [
-                      for (final zone in widget.zones)
-                        CircleMarker(
-                          point: LatLng(zone.latitude, zone.longitude),
-                          radius: zone.radiusMeters,
-                          color: _statusColor(semantic, zone.status)
-                              .withOpacity(0.28),
-                          borderColor: _statusColor(semantic, zone.status),
-                          borderStrokeWidth:
-                              zone.id == widget.selectedId ? 4 : 2,
-                        ),
-                    ],
-                  ),
-                  MarkerLayer(
-                    markers: [
-                      for (final zone in widget.zones)
-                        Marker(
-                          point: LatLng(zone.latitude, zone.longitude),
-                          width: AppSpacing.minTouchTarget,
-                          height: AppSpacing.minTouchTarget,
-                          child: Semantics(
-                            button: true,
-                            label: '${zone.name}, ${zone.category.label}, '
-                                '${zone.status.name}, ${zone.source}, '
-                                'last updated ${UtcTimeFormat.format(zone.updatedAt)} UTC. '
-                                '${zone.isDemonstration ? 'Demonstration only, not an official restriction. ' : ''}'
-                                '${AppStrings.zoneDisclaimer}',
-                            child: GestureDetector(
-                              onTap: () => widget.onSelected(zone.id),
-                              child: Center(
-                                child: Container(
-                                  decoration: BoxDecoration(
-                                    color: _statusColor(semantic, zone.status),
-                                    shape: BoxShape.circle,
-                                    border: Border.all(
-                                      color: theme.colorScheme.surface,
-                                      width: 2,
-                                    ),
-                                  ),
-                                  alignment: Alignment.center,
-                                  child: Icon(
-                                    _categoryIcon(zone.category),
-                                    color: _statusForeground(
-                                      semantic,
-                                      zone.status,
-                                    ),
-                                    size: AppSpacing.iconSmall,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                ],
+              child: HonkLessInteractiveMap(
+                centerLat: centerLat,
+                centerLng: centerLng,
+                zoom: 14,
+                minZoom: 3,
+                maxZoom: 18,
+                markers: markers,
+                circles: circles,
+                userLocation: userLocation,
+                showTiles: showTiles,
+                tileUrlTemplate: tileUrlTemplate,
+                tileRetryVersion: tileRetryVersion,
+                forcePanToUser: userLocation != null && panVersion > 0,
+                boundsKey: boundsKey,
+                onMarkerSelected: onSelected,
+                onTileError: onTileError,
+                onEngineMessage: onEngineMessage,
               ),
             ),
           ),
           Padding(
             padding: const EdgeInsets.all(AppSpacing.sm),
             child: Text(
-              'Circle shows the stated zone radius · Marker shows location type · '
-              'Tap a marker for source, last updated and status information. '
-              'Demonstration entries are not official restrictions.',
+              'Blue dot = your current location · Circle shows the stated zone '
+              'radius · Tap a marker for source, last updated and status.',
               style: theme.textTheme.bodySmall?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
               ),

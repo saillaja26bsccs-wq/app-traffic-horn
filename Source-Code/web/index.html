@@ -30,7 +30,7 @@
     screen, and it is up to the app to keep its own content out of the way,
     which is what `SafeArea` is for.
   -->
-  <!-- <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover"> -->
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 
   <!-- iOS meta tags & icons -->
   <meta name="mobile-web-app-capable" content="yes">
@@ -43,6 +43,18 @@
 
   <title>HonkLess</title>
   <link rel="manifest" href="manifest.json">
+
+  <!--
+    Google Maps JavaScript API key configuration (Web / mobile browsers).
+    Option 1 (recommended for CI / GitHub Pages): pass
+      --dart-define=GOOGLE_MAPS_API_KEY=YOUR_KEY
+    Option 2 (local quick test): set window.HONKLESS_GOOGLE_MAPS_API_KEY below
+    and DO NOT commit your real key to a public repository.
+  -->
+  <script>
+    window.HONKLESS_GOOGLE_MAPS_API_KEY = "";
+  </script>
+  <script src="honkless_web_bridge.js"></script>
 </head>
 <body>
   <!--

@@ -1,4 +1,4 @@
-﻿import '../models/noise_reading.dart';
+import '../models/noise_reading.dart';
 import '../models/noise_session.dart';
 import '../models/relative_noise_estimate.dart';
 
@@ -25,6 +25,13 @@ abstract class NoiseMeterService {
   Future<MicrophoneAccessResult> start();
   Future<void> stop();
   Future<void> dispose();
+}
+
+/// Optional mixin/interface implemented by meter services that can expose an
+/// exact, user-facing failure reason (for example, HTTPS required, permission
+/// blocked in browser settings, or microphone busy).
+abstract interface class NoiseMeterErrorReporter {
+  String? get lastErrorMessage;
 }
 
 /// Domain contract for horn-like event detection (pure logic + configurable thresholds).

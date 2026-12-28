@@ -1,6 +1,9 @@
 import 'package:flutter/foundation.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import 'web_permissions_io.dart'
+    if (dart.library.js_interop) 'web_permissions_web.dart' as web_perm;
+
 /// Simplified UI state derived from a platform [PermissionStatus].
 enum PermissionUiState {
   granted,
@@ -43,37 +46,41 @@ class PermissionSnapshot {
 }
 
 /// Central permission boundary. UI/controllers call this instead of plugin APIs.
-/// On web (Chrome preview) all permissions report unavailable without throwing;
-/// missing plugin implementations in tests also degrade to `denied`.
+/// On web (mobile & desktop browsers over HTTPS), queries the browser
+/// Permissions API for status checks and triggers MediaDevices/Geolocation
+/// prompts only on explicit user actions.
 class PermissionService {
   const PermissionService();
 
+  /// Last actionable error returned by a web permission prompt, if any.
+  String? get lastWebError => kIsWeb ? web_perm.lastWebPermissionError : null;
+
   Future<PermissionStatus> microphoneStatus() => kIsWeb
-      ? Future<PermissionStatus>.value(PermissionStatus.denied)
+      ? _safeStatus(web_perm.webMicrophoneStatus)
       : Permission.microphone.status;
 
   Future<PermissionStatus> requestMicrophone() => _safeStatus(
         () => kIsWeb
-            ? Future<PermissionStatus>.value(PermissionStatus.denied)
+            ? web_perm.webRequestMicrophone()
             : Permission.microphone.request(),
       );
 
   Future<PermissionStatus> locationStatus() => kIsWeb
-      ? Future<PermissionStatus>.value(PermissionStatus.denied)
+      ? _safeStatus(web_perm.webLocationStatus)
       : Permission.locationWhenInUse.status;
 
   Future<PermissionStatus> requestLocation() => _safeStatus(
         () => kIsWeb
-            ? Future<PermissionStatus>.value(PermissionStatus.denied)
+            ? web_perm.webRequestLocation()
             : Permission.locationWhenInUse.request(),
       );
 
   Future<PermissionSnapshot> snapshot() async {
     if (kIsWeb) {
-      return const PermissionSnapshot(
-        microphone: PermissionStatus.denied,
-        location: PermissionStatus.denied,
-        webPreview: true,
+      return PermissionSnapshot(
+        microphone: await _safeStatus(web_perm.webMicrophoneStatus),
+        location: await _safeStatus(web_perm.webLocationStatus),
+        webPreview: !web_perm.webPermissionsSupported,
       );
     }
     return PermissionSnapshot(
@@ -91,7 +98,7 @@ class PermissionService {
     try {
       return await lookup();
     } catch (_) {
-      // Missing plugin (web/tests) or OS error: never fabricate a granted state.
+      // Missing plugin or OS error: never fabricate a granted state.
       return PermissionStatus.denied;
     }
   }
